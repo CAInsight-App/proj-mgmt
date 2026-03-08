@@ -1,0 +1,294 @@
+<div id="triangle-widget" style="max-width: 760px; margin: 0 auto; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;">
+  <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
+    <button id="btnReset" type="button" style="padding:8px 12px; cursor:pointer;">Reset Triangle</button>
+
+    <fieldset style="border:1px solid #ccc; padding:6px 10px; border-radius:8px;">
+      <legend style="padding:0 6px;">Lock vertices</legend>
+      <label style="margin-right:10px;"><input id="lockA" type="checkbox"> Lock A</label>
+      <label style="margin-right:10px;"><input id="lockB" type="checkbox"> Lock B</label>
+      <label><input id="lockC" type="checkbox"> Lock C</label>
+    </fieldset>
+
+    <div id="outsidePct" style="font-weight:700;">Outside: —%</div>
+  </div>
+
+  <svg id="svgTri" width="100%" viewBox="0 0 600 420" style="background:#d3d3d3; border-radius:12px; border:1px solid #aaa; touch-action:none;">
+    <!-- Triangle fill -->
+    <polygon id="poly" points="" fill="white" stroke="black" stroke-width="3"></polygon>
+
+    <!-- Side labels -->
+    <text id="lblAB" font-size="14" text-anchor="middle" dominant-baseline="middle"></text>
+    <text id="lblBC" font-size="14" text-anchor="middle" dominant-baseline="middle"></text>
+    <text id="lblCA" font-size="14" text-anchor="middle" dominant-baseline="middle"></text>
+
+    <!-- Vertex labels -->
+    <text id="lblA" font-size="16" font-weight="700"></text>
+    <text id="lblB" font-size="16" font-weight="700"></text>
+    <text id="lblC" font-size="16" font-weight="700"></text>
+
+    <!-- Center (inside %) -->
+    <text id="centerPct" font-size="22" font-weight="800" text-anchor="middle" dominant-baseline="middle"></text>
+
+    <!-- Drag handles -->
+    <circle id="ptA" r="10" fill="#222"></circle>
+    <circle id="ptB" r="10" fill="#222"></circle>
+    <circle id="ptC" r="10" fill="#222"></circle>
+  </svg>
+
+  <div style="margin-top:8px; color:#333; font-size:13px;">
+    Drag vertices to change the triangle. “Inside %” = area efficiency vs an equilateral triangle with the same perimeter.
+  </div>
+</div>
+
+<script>
+(() => {
+  // ----- Names (change these freely) -----
+  const VERTEX_NAMES = ["Resources", "Schedule", "Scope"]; //A = Resources, B = Schedule, C = Scope
+  const SIDE_NAMES   = ["Capacity", "Commitment", "Effort"]; //AB, BC, CA
+
+  // ----- Geometry helpers -----
+  const dist = (p,q) => Math.hypot(p.x - q.x, p.y - q.y);
+
+  const area = (A,B,C) => 0.5 * Math.abs(
+    A.x*(B.y - C.y) + B.x*(C.y - A.y) + C.x*(A.y - B.y)
+  );
+
+  const perimeter = (A,B,C) => dist(A,B) + dist(B,C) + dist(C,A);
+
+  // Max area for fixed perimeter P occurs for equilateral: sqrt(3)/36 * P^2
+  const maxAreaFromPerimeter = (P) => (Math.sqrt(3) / 36) * P * P;
+
+  const midpoint = (p,q) => ({ x:(p.x+q.x)/2, y:(p.y+q.y)/2 });
+  const centroid = (A,B,C) => ({ x:(A.x+B.x+C.x)/3, y:(A.y+B.y+C.y)/3 });
+
+  // ----- DOM refs -----
+  const svg = document.getElementById("svgTri");
+  const poly = document.getElementById("poly");
+
+  const ptEls = {
+    A: document.getElementById("ptA"),
+    B: document.getElementById("ptB"),
+    C: document.getElementById("ptC"),
+  };
+
+  const vLbl = {
+    A: document.getElementById("lblA"),
+    B: document.getElementById("lblB"),
+    C: document.getElementById("lblC"),
+  };
+
+  const sLbl = {
+    AB: document.getElementById("lblAB"),
+    BC: document.getElementById("lblBC"),
+    CA: document.getElementById("lblCA"),
+  };
+
+  const centerPct = document.getElementById("centerPct");
+  const outsidePct = document.getElementById("outsidePct");
+
+  const lockA = document.getElementById("lockA");
+  const lockB = document.getElementById("lockB");
+  const lockC = document.getElementById("lockC");
+  const btnReset = document.getElementById("btnReset");
+
+  // ----- State -----
+  let pts = {
+    A: { x: 140, y: 320 },
+    B: { x: 460, y: 320 },
+    C: { x: 300, y: 42.87  },
+  };
+
+  const initialPts = JSON.parse(JSON.stringify(pts)); // deep copy snapshot
+  let dragging = null; // 'A'|'B'|'C'|null
+
+  const isLocked = (k) => (k === "A" ? lockA.checked : k === "B" ? lockB.checked : lockC.checked);
+
+  // Convert pointer to SVG coords
+  function svgPointFromEvent(evt) {
+    const pt = svg.createSVGPoint();
+    pt.x = evt.clientX;
+    pt.y = evt.clientY;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return { x: 0, y: 0 };
+    const inv = ctm.inverse();
+    const p = pt.matrixTransform(inv);
+    return { x: p.x, y: p.y };
+  }
+
+  function clampToView(p) {
+    // keep handles inside the viewBox area (0..600, 0..420)
+    return {
+      x: Math.max(0, Math.min(600, p.x)),
+      y: Math.max(0, Math.min(420, p.y)),
+    };
+  }
+
+  function update() {
+    const A = pts.A, B = pts.B, C = pts.C;
+
+    // polygon
+    poly.setAttribute("points", `${A.x},${A.y} ${B.x},${B.y} ${C.x},${C.y}`);
+
+    // drag handles
+    ptEls.A.setAttribute("cx", A.x); ptEls.A.setAttribute("cy", A.y);
+    ptEls.B.setAttribute("cx", B.x); ptEls.B.setAttribute("cy", B.y);
+    ptEls.C.setAttribute("cx", C.x); ptEls.C.setAttribute("cy", C.y);
+
+    // vertex labels (offset a bit)
+    vLbl.A.setAttribute("x", A.x - 12); vLbl.A.setAttribute("y", A.y - 12); vLbl.A.setAttribute("text-anchor", "end"); vLbl.A.textContent = VERTEX_NAMES[0];
+    //vLbl.A.setAttribute("x", A.x + 12); vLbl.A.setAttribute("y", A.y - 12); vLbl.A.textContent = VERTEX_NAMES[0];
+    vLbl.B.setAttribute("x", B.x + 12); vLbl.B.setAttribute("y", B.y - 12); vLbl.B.textContent = VERTEX_NAMES[1];
+    vLbl.C.setAttribute("x", C.x + 12); vLbl.C.setAttribute("y", C.y - 12); vLbl.C.textContent = VERTEX_NAMES[2];
+
+    // side labels at midpoints
+    const mAB = midpoint(A,B), mBC = midpoint(B,C), mCA = midpoint(C,A);
+    //sLbl.AB.setAttribute("x", mAB.x); sLbl.AB.setAttribute("y", mAB.y); sLbl.AB.textContent = SIDE_NAMES[0];
+    //sLbl.BC.setAttribute("x", mBC.x); sLbl.BC.setAttribute("y", mBC.y); sLbl.BC.textContent = SIDE_NAMES[1];
+    //sLbl.CA.setAttribute("x", mCA.x); sLbl.CA.setAttribute("y", mCA.y); sLbl.CA.textContent = SIDE_NAMES[2];
+
+    // midpoint of CA
+    //const mCA = midpoint(C,A);
+
+    // vector along CA
+    const dxCA = A.x - C.x;
+    const dyCA = A.y - C.y;
+
+    // perpendicular vector (normalized)
+    const lenCA = Math.hypot(dxCA, dyCA);
+    const nxCA = -dyCA / lenCA;
+    const nyCA = dxCA / lenCA;
+
+    // offset distance (adjust if desired)
+    const offsetCA = 18;
+
+    // angle for side align
+    const angleCA = Math.atan2(A.y - C.y, A.x - C.x) * -90 / Math.PI;
+
+    // apply angle of side to text
+    sLbl.CA.setAttribute(
+      "transform",
+      `rotate(${angleCA} ${mCA.x} ${mCA.y})`
+     );
+
+    // move label left of the line
+    sLbl.CA.setAttribute("x", mCA.x + nxCA * offsetCA);
+    sLbl.CA.setAttribute("y", mCA.y + nyCA * offsetCA);
+
+    // display CA text
+    sLbl.CA.textContent = SIDE_NAMES[2];
+
+    //midpoint of BC
+    //const mBC = midpoint(B,C);
+
+    // vector along BC
+    const dxBC = C.x - B.x;
+    const dyBC = C.y - B.y;
+
+    // perpendicular vector (normalized)
+    const lenBC = Math.hypot(dxBC, dyBC);
+    const nxBC = -dyBC / lenBC;
+    const nyBC = dxBC / lenBC;
+
+    // offset distance
+    const offsetBC = -18;
+
+    // angle for side align
+    const angleBC = Math.atan2(B.y - C.y, B.x - C.x) * 180 / Math.PI;
+
+    // apply angle of side to text
+    sLbl.BC.setAttribute(
+      "transform",
+      `rotate(${angleBC} ${mBC.x} ${mBC.y})`
+     );
+
+
+    // move label to the RIGHT side of the line
+    sLbl.BC.setAttribute("x", mBC.x - nxBC * offsetBC);
+    sLbl.BC.setAttribute("y", mBC.y - nyBC * offsetBC);
+
+    // display BC side text
+    sLbl.BC.textContent = SIDE_NAMES[1];
+
+    const offsetAB = 18;
+
+    sLbl.AB.setAttribute("x", mAB.x);
+    sLbl.AB.setAttribute("y", mAB.y + offsetAB);
+    sLbl.AB.setAttribute("text-anchor", "middle");
+    sLbl.AB.setAttribute("dominant-baseline", "hanging");
+    sLbl.AB.textContent = SIDE_NAMES[0];
+
+    // inside/outside %
+    const a = area(A,B,C);
+    const P = perimeter(A,B,C);
+    const aMax = maxAreaFromPerimeter(P);
+    const inside = (aMax > 1e-9) ? (100 * a / aMax) : 0;
+    const insideClamped = Math.max(0, Math.min(100, inside)); // avoid minor numerical overshoots
+    const outside = 100 - insideClamped;
+
+    const cen = centroid(A,B,C);
+    centerPct.setAttribute("x", cen.x);
+    centerPct.setAttribute("y", cen.y);
+    centerPct.textContent = `Qual. Est.: ${insideClamped.toFixed(1)}%`;
+
+    outsidePct.textContent = `Risk Est.: ${outside.toFixed(1)}%`;
+
+    // visual: dim handles if locked
+    ["A","B","C"].forEach(k => {
+      ptEls[k].setAttribute("opacity", isLocked(k) ? "0.35" : "1.0");
+      ptEls[k].style.cursor = isLocked(k) ? "not-allowed" : "grab";
+    });
+  }
+
+  function pickVertex(p) {
+    // choose nearest within radius
+    const r = 16; // px-ish in SVG coords
+    let best = null, bestD = Infinity;
+    for (const k of ["A","B","C"]) {
+      const d = Math.hypot(pts[k].x - p.x, pts[k].y - p.y);
+      if (d < bestD) { bestD = d; best = k; }
+    }
+    return (bestD <= r) ? best : null;
+  }
+
+  // Pointer events
+  svg.addEventListener("pointerdown", (evt) => {
+    const p = svgPointFromEvent(evt);
+    const v = pickVertex(p);
+    if (!v) return;
+    if (isLocked(v)) return;
+
+    dragging = v;
+    svg.setPointerCapture(evt.pointerId);
+  });
+
+  svg.addEventListener("pointermove", (evt) => {
+    if (!dragging) return;
+    if (isLocked(dragging)) { dragging = null; return; }
+
+    const p = clampToView(svgPointFromEvent(evt));
+    pts[dragging].x = p.x;
+    pts[dragging].y = p.y;
+    update();
+  });
+
+  svg.addEventListener("pointerup", (evt) => {
+    dragging = null;
+    try { svg.releasePointerCapture(evt.pointerId); } catch {}
+  });
+
+  // Reset
+  btnReset.addEventListener("click", () => {
+    dragging = null;
+    pts = JSON.parse(JSON.stringify(initialPts)); // restore snapshot
+    update();
+  });
+
+  // If user locks the active vertex mid-drag, stop dragging
+  [lockA, lockB, lockC].forEach(el => el.addEventListener("change", () => {
+    if (dragging && isLocked(dragging)) dragging = null;
+    update();
+  }));
+
+  update();
+})();
+</script>
